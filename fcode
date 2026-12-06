@@ -1,0 +1,24 @@
+#!/usr/bin/env zsh
+
+# fcode: fdfindでファイルを選択してVS Codeで開くスクリプト
+
+file=$(fdfind --type f --exclude .git | fzf \
+    --preview 'batcat --theme="Visual Studio Dark+" --style=grid,header,header-filesize,numbers --color=always -- {}' \
+    --preview-window=right:60%:wrap \
+    --bind "ctrl-/:toggle-preview" \
+    --prompt '> ' \
+    --bind 'ctrl-h:transform:
+        # 隠しファイル表示の状態はプロンプトで保持 (/tmp に状態ファイルを作らない)
+        case "$FZF_PROMPT" in
+            *hidden*) echo "change-prompt[> ]+reload:fdfind --type f --exclude .git" ;;
+            *)        echo "change-prompt[(hidden) > ]+reload:fdfind --type f --hidden --exclude .git" ;;
+        esac' \
+    --header 'Ctrl-H:Toggle Hidden | Ctrl-/:Preview' \
+    --layout=reverse \
+    --ansi)
+
+if [ -n "$file" ]; then
+    # '-' で始まるファイル名をオプションと誤認させないよう、./ を付ける
+    [[ "$file" == -* ]] && file="./$file"
+    code "$file"
+fi

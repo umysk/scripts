@@ -1,0 +1,104 @@
+#!/usr/bin/env zsh
+
+# devcon_update: プロジェクトの devcontainer サブモジュールを最新に更新するスクリプト
+
+DEVCONTAINER_DIR=".devcontainer"
+
+# パスが $DEVCONTAINER_DIR と完全一致するサブモジュールの名前を出力する (なければ return 1)
+# -z でキーと値を NUL 区切りで受け取り、正規表現や部分一致を使わずに文字列で比較する
+_devcon_submodule_name() {
+    local k v
+    git config -z --file .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null |
+    while IFS=$'\n' read -r -d '' k v; do
+        if [[ "$v" == "$DEVCONTAINER_DIR" ]]; then
+            k=${k#submodule.}
+            print -r -- "${k%.path}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# git のリポジトリの一番上へ移る (サブディレクトリで実行しても、一番上の .devcontainer を対象にする)
+# 次の場合は、何も変更せずに終了する
+#  - .devcontainer サブモジュールの中で実行した (その中を更新・コミットしてしまうため)
+#    (「一番上が .devcontainer で、親のリポジトリがある」ときだけ。プロジェクト自体が別のリポジトリのサブモジュールでも止めない)
+#  - ブランチにいない (detached HEAD)。コミットがどのブランチにも属さず、push もできないため
+#    (サブモジュールの中は、git submodule update や clone --recursive の後はこの状態になる)
+_devcon_goto_repo_root() {
+    local top super
+    top=$(git rev-parse --show-toplevel 2>/dev/null) || {
+        echo "Error: not inside the working tree of a git repository." >&2
+        exit 1
+    }
+    super=$(git rev-parse --show-superproject-working-tree 2>/dev/null)
+    if [[ "${top:t}" == "$DEVCONTAINER_DIR" && -n "$super" ]]; then
+        echo "Error: this is inside the $DEVCONTAINER_DIR submodule itself ($top)." >&2
+        echo "Run this in the project instead: $super" >&2
+        exit 1
+    fi
+    if ! git symbolic-ref -q HEAD >/dev/null; then
+        echo "Error: HEAD is not on a branch (detached HEAD) in $top." >&2
+        echo "Check out a branch first: git switch <branch>" >&2
+        exit 1
+    fi
+    # ${PWD:A}: シンボリックリンクを解決した現在地 (git は解決したパスを返すため、そろえて比べる)
+    if [[ "${PWD:A}" != "$top" ]]; then
+        echo "Moving to the repository root: $top"
+        cd "$top" || exit 1
+    fi
+}
+
+# コミットに使う git の名前・email が決まるか確かめる (決まらなければ、何も変更せずに終了する)
+# (commit の段階で失敗すると、更新したサブモジュールがコミットされずに残るため)
+# git var は commit と同じ条件で失敗する (設定がなく、OS のユーザー情報からも名前などを決められない場合)
+_devcon_check_ident() {
+    git var GIT_AUTHOR_IDENT &>/dev/null && git var GIT_COMMITTER_IDENT &>/dev/null && return 0
+    echo "Error: git cannot determine your name/email for the commit." >&2
+    echo "Set them first:" >&2
+    echo '  git config --global user.name "Your Name"' >&2
+    echo '  git config --global user.email "you@example.com"' >&2
+    exit 1
+}
+
+# git管理下かどうか確認
+if ! git rev-parse --git-dir &>/dev/null; then
+    echo "Error: Not a git repository." >&2
+    exit 1
+fi
+_devcon_goto_repo_root
+_devcon_check_ident
+
+# .devcontainer が submodule として登録されているか確認
+if ! _devcon_submodule_name >/dev/null; then
+    echo "Error: $DEVCONTAINER_DIR is not registered as a submodule." >&2
+    echo "Use devcon_add to add it first." >&2
+    exit 1
+fi
+
+# submodule を最新に更新 (.devcontainer のみ対象。未初期化なら --init で初期化してから更新)
+echo "Updating $DEVCONTAINER_DIR submodule..."
+git submodule update --init --remote -- "$DEVCONTAINER_DIR" \
+    || { echo "Error: git submodule update failed" >&2; exit 1; }
+
+# .devcontainer に変更があった場合のみ、.devcontainer だけをコミット
+# (他にステージ済みの変更は判定にもコミットにも含めず、ステージに残す)
+git add "$DEVCONTAINER_DIR"
+if git diff --cached --quiet -- "$DEVCONTAINER_DIR"; then
+    echo "Already up to date."
+    exit 0
+fi
+
+git commit -m "Update .devcontainer submodule" -- "$DEVCONTAINER_DIR" \
+    || { echo "Error: git commit failed" >&2; exit 1; }
+
+echo ""
+
+# リモートリポジトリへの push を確認
+if git remote | grep -q .; then
+    echo -n "Push to remote repository? [y/N] "
+    read -r reply
+    if [[ "$reply" =~ ^[Yy]$ ]]; then
+        git push || { echo "Error: git push failed" >&2; exit 1; }
+    fi
+fi

@@ -1,0 +1,38 @@
+#!/usr/bin/env zsh
+
+# rcode: ripgrepで検索してVS Codeで開くスクリプト
+
+# rg の出力の区切り (ファイル名<TAB>行番号<TAB>内容)。
+# 既定の ':' だとファイル名に ':' を含む場合 (WSL の 'xxx:Zone.Identifier' など) に分割を誤るため TAB にする
+# fzf の reload/transform からも参照できるよう export する
+export RG_FIELD_SEP=$'\t'
+
+result=$(
+    rg --color=always --colors='path:fg:cyan' --colors='match:fg:magenta' --line-number --no-heading --field-match-separator="$RG_FIELD_SEP" --smart-case '' 2>/dev/null |
+    fzf --disabled --ansi \
+        --bind 'change:reload:
+            # 隠しファイル表示の状態はプロンプトで保持 (/tmp に状態ファイルを作らない)
+            case "$FZF_PROMPT" in *hidden*) h=--hidden ;; *) h= ;; esac
+            rg --color=always --colors=path:fg:cyan --colors=match:fg:magenta --line-number --no-heading --field-match-separator="$RG_FIELD_SEP" $h --smart-case -- "$FZF_QUERY" 2>/dev/null || true' \
+        --bind "ctrl-/:toggle-preview" \
+        --bind 'ctrl-h:transform:
+            case "$FZF_PROMPT" in
+                *hidden*) p="Search: " h= ;;
+                *)        p="Search (hidden): " h=" --hidden" ;;
+            esac
+            echo "change-prompt[$p]+reload:rg --color=always --colors=path:fg:cyan --colors=match:fg:magenta --line-number --no-heading --field-match-separator=\"\$RG_FIELD_SEP\"$h --smart-case -- \"\$FZF_QUERY\" 2>/dev/null || true"' \
+        --delimiter '\t' \
+        --preview 'batcat --theme="Visual Studio Dark+" --style=grid,header,header-filesize,numbers --color=always --highlight-line {2} -- {1}' \
+        --preview-window=right:60%:wrap:+{2}-5 \
+        --layout=reverse \
+        --header 'Ctrl-H:Toggle Hidden | Ctrl-/:Preview' \
+        --prompt 'Search: '
+)
+
+if [ -n "$result" ]; then
+    file=$(print -r -- "$result" | cut -d$'\t' -f1)
+    line=$(print -r -- "$result" | cut -d$'\t' -f2)
+    # '-' で始まるファイル名をオプションと誤認させないよう、./ を付ける (--goto の値のため -- は使えない)
+    [[ "$file" == -* ]] && file="./$file"
+    code --goto "$file:$line"
+fi

@@ -1,0 +1,242 @@
+#!/usr/bin/env zsh
+
+# devcon_add: プロジェクトに devcontainer サブモジュールを追加するスクリプト
+
+DEVCONTAINER_REPO="ssh://git@gitlab.example.org:2222/mygroup/devcontainer.git"
+DEVCONTAINER_DIR=".devcontainer"
+
+# パスが $DEVCONTAINER_DIR と完全一致するサブモジュールの名前を出力する (なければ return 1)
+# -z でキーと値を NUL 区切りで受け取り、正規表現や部分一致を使わずに文字列で比較する
+_devcon_submodule_name() {
+    local k v
+    git config -z --file .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null |
+    while IFS=$'\n' read -r -d '' k v; do
+        if [[ "$v" == "$DEVCONTAINER_DIR" ]]; then
+            k=${k#submodule.}
+            print -r -- "${k%.path}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# git のリポジトリの一番上へ移る (サブディレクトリで実行しても、一番上の .devcontainer を対象にする)
+# 次の場合は、何も変更せずに終了する
+#  - .devcontainer サブモジュールの中で実行した (その中にさらに追加・更新してしまうため)
+#    (「一番上が .devcontainer で、親のリポジトリがある」ときだけ。プロジェクト自体が別のリポジトリのサブモジュールでも止めない)
+#  - ブランチにいない (detached HEAD)。コミットがどのブランチにも属さず、push もできないため
+#    (サブモジュールの中は、git submodule update や clone --recursive の後はこの状態になる)
+_devcon_goto_repo_root() {
+    local top super
+    top=$(git rev-parse --show-toplevel 2>/dev/null) || {
+        echo "Error: not inside the working tree of a git repository." >&2
+        exit 1
+    }
+    super=$(git rev-parse --show-superproject-working-tree 2>/dev/null)
+    if [[ "${top:t}" == "$DEVCONTAINER_DIR" && -n "$super" ]]; then
+        echo "Error: this is inside the $DEVCONTAINER_DIR submodule itself ($top)." >&2
+        echo "Run this in the project instead: $super" >&2
+        exit 1
+    fi
+    if ! git symbolic-ref -q HEAD >/dev/null; then
+        echo "Error: HEAD is not on a branch (detached HEAD) in $top." >&2
+        echo "Check out a branch first: git switch <branch>" >&2
+        exit 1
+    fi
+    # ${PWD:A}: シンボリックリンクを解決した現在地 (git は解決したパスを返すため、そろえて比べる)
+    if [[ "${PWD:A}" != "$top" ]]; then
+        echo "Moving to the repository root: $top"
+        cd "$top" || exit 1
+    fi
+}
+
+# コミットに使う git の名前・email が決まるか確かめる (決まらなければ、何も変更せずに終了する)
+# (commit の段階で失敗すると、git init やサブモジュールの追加をした中途半端な状態が残るため)
+# git var は commit と同じ条件で失敗する (設定がなく、OS のユーザー情報からも名前などを決められない場合)
+_devcon_check_ident() {
+    git var GIT_AUTHOR_IDENT &>/dev/null && git var GIT_COMMITTER_IDENT &>/dev/null && return 0
+    echo "Error: git cannot determine your name/email for the commit." >&2
+    echo "Set them first:" >&2
+    echo '  git config --global user.name "Your Name"' >&2
+    echo '  git config --global user.email "you@example.com"' >&2
+    # includeIf "gitdir:..." の設定は、リポジトリの中でしか読まれないため
+    if ! git rev-parse --git-dir &>/dev/null; then
+        echo 'If you set them with includeIf "gitdir:...", run git init here first.' >&2
+    fi
+    exit 1
+}
+
+# git 管理下なら、ブランチを選ぶ前に一番上へ移る (止める場合も、選ぶ前に止める)
+# git 管理下でなければ、この場所で git init してよいか確かめる (init するのは、ブランチを選んだ後)
+# (確かめないと、ホームなどで間違えて実行したときに、その下がすべて 1 つのリポジトリになるため)
+if git rev-parse --git-dir &>/dev/null; then
+    _devcon_goto_repo_root
+    _devcon_check_ident
+else
+    _devcon_check_ident
+    echo -n "Not a git repository: $PWD. Initialize a new repository here? [y/N] "
+    read -r reply
+    if [[ ! "$reply" =~ ^[Yy]$ ]]; then
+        echo "Aborted."
+        exit 0
+    fi
+fi
+
+# フォールバック用ブランチリスト (GitLab取得失敗時)
+FALLBACK_BRANCHES=(
+    python
+    python_dev
+    python_ollama
+)
+
+# GitLab設定
+GITLAB_CONFIG="$HOME/.ssh/gitlab_access_token"
+# DEVCONTAINER_REPO からプロジェクトパスを自動導出 (例: ssh://git@host:2022/group/devcontainer.git → group/devcontainer)
+DEVCONTAINER_PROJECT=$(sed 's|.*://[^/]*/||; s|\.git$||' <<< "$DEVCONTAINER_REPO")
+
+_select_branch_from_fallback() {
+    printf '%s\n' "${FALLBACK_BRANCHES[@]}" | fzf \
+        --layout=reverse \
+        --prompt='Select branch: ' \
+        --header='Press ESC to cancel'
+}
+
+# GitLab API の全ページを取得し、1つの JSON 配列として出力する
+# (APIは1ページ最大100件のため、100件未満のページが来るまで page を進める)
+# 失敗時 (通信エラー・401等のHTTPエラー・配列以外の応答) は何も出力せず 1 を返す
+# トークンはコマンドライン引数ではなくプロセス置換 (パイプ) で curl に渡す
+# (引数だと実行中に他ユーザーからも ps / /proc/<pid>/cmdline で見えるため)
+_gitlab_get_all() {
+    local url="$1" page=1 res all="[]"
+    local sep='?'; [[ "$url" == *\?* ]] && sep='&'
+    while :; do
+        res=$(curl -sf --max-time 30 --header @<(print -r -- "PRIVATE-TOKEN: $GITLAB_TOKEN") \
+            "${url}${sep}per_page=100&page=$page") || return 1
+        jq -e 'type == "array"' <<< "$res" >/dev/null 2>&1 || return 1
+        all=$(jq -c --argjson a "$all" '$a + .' <<< "$res") || return 1
+        (( $(jq length <<< "$res") < 100 )) && break
+        (( page++ ))
+    done
+    print -r -- "$all"
+}
+
+_fetch_gitlab_branches() {
+    local encoded_path=${DEVCONTAINER_PROJECT//\//%2F}
+    _gitlab_get_all "$GITLAB_URL/api/v4/projects/$encoded_path/repository/branches" | \
+        jq -r '.[] | [.name, .commit.short_id, (.commit.title // ""), (.commit.author_name // ""), (.commit.committed_date // "")] | map(tostring | gsub("[\r\n\t]"; " ")) | join("\t")'
+}
+
+_ask_use_fallback() {
+    local _ans
+    echo -n "Continue with default branch list? [y/N]: " >&2
+    read -r _ans
+    [[ "$_ans" =~ ^[Yy]$ ]]
+}
+
+# GitLab からブランチを取得してfzfで選択、失敗時はフォールバック
+DEVCONTAINER_BRANCH=""
+if [[ ! -f "$GITLAB_CONFIG" ]]; then
+    echo "GitLab config not found ($GITLAB_CONFIG)." >&2
+    if ! _ask_use_fallback; then echo "Aborted." >&2; exit 0; fi
+    DEVCONTAINER_BRANCH=$(_select_branch_from_fallback)
+else
+    source "$GITLAB_CONFIG"
+    if [[ -z "$GITLAB_URL" ]] || [[ -z "$GITLAB_TOKEN" ]]; then
+        echo "GITLAB_URL or GITLAB_TOKEN not set in $GITLAB_CONFIG." >&2
+        if ! _ask_use_fallback; then echo "Aborted." >&2; exit 0; fi
+        DEVCONTAINER_BRANCH=$(_select_branch_from_fallback)
+    else
+        echo "Fetching branches from GitLab..." >&2
+        _branches=$(_fetch_gitlab_branches)
+        if [[ -z "$_branches" ]]; then
+            echo "Failed to fetch branches from GitLab." >&2
+            if ! _ask_use_fallback; then echo "Aborted." >&2; exit 0; fi
+            DEVCONTAINER_BRANCH=$(_select_branch_from_fallback)
+        else
+            # プレビューの {n} は fzf がクォートするので、'...' で囲まない
+            # (囲むとクォートが打ち消され、他の人が書いたコミットタイトルなどがコマンドとして実行される)
+            DEVCONTAINER_BRANCH=$(print -r -- "$_branches" | fzf \
+                --delimiter '\t' --with-nth 1 \
+                --preview 'printf "Branch: %s\n\nCommit: %s\nMessage: %s\nAuthor: %s\nDate: %s\n" {1} {2} {3} {4} {5}' \
+                --preview-window=right:60%:wrap \
+                --layout=reverse \
+                --prompt='Select branch: ' \
+                --header='Press ESC to cancel' | cut -d$'\t' -f1)
+        fi
+    fi
+fi
+
+if [[ -z "$DEVCONTAINER_BRANCH" ]]; then
+    echo "Aborted."
+    exit 0
+fi
+
+# git管理下でない場合は git init する (してよいかは最初に確かめ済み)
+if ! git rev-parse --git-dir &>/dev/null; then
+    echo "Initializing a new git repository..."
+    git init || { echo "Error: git init failed" >&2; exit 1; }
+fi
+
+# .devcontainer が既に submodule かどうか確認
+if _submodule_name=$(_devcon_submodule_name); then
+    _current_branch=$(git config --file .gitmodules "submodule.${_submodule_name}.branch" 2>/dev/null)
+    if [[ "$_current_branch" == "$DEVCONTAINER_BRANCH" ]]; then
+        echo "Error: $DEVCONTAINER_DIR is already registered as a submodule (branch: $_current_branch)." >&2
+        echo "Use devcon_update to update it." >&2
+        exit 1
+    fi
+    echo "Warning: $DEVCONTAINER_DIR is already registered as a submodule."
+    echo "  Current branch : $_current_branch"
+    echo "  New branch     : $DEVCONTAINER_BRANCH"
+    echo -n "Switch branch and re-add submodule? [y/N] "
+    read -r reply
+    if [[ ! "$reply" =~ ^[Yy]$ ]]; then
+        echo "Aborted."
+        exit 0
+    fi
+    # サブモジュールを削除してから再追加
+    git submodule deinit -f "$DEVCONTAINER_DIR" 2>/dev/null || true
+    git rm -f "$DEVCONTAINER_DIR" 2>/dev/null || true
+    rm -fr "$DEVCONTAINER_DIR"
+    rm -fr "$(git rev-parse --git-dir)/modules/$DEVCONTAINER_DIR" 2>/dev/null || true
+fi
+
+# submoduleではない .devcontainer ディレクトリが存在する場合はユーザに確認
+if [[ -d "$DEVCONTAINER_DIR" ]]; then
+    echo "Warning: $DEVCONTAINER_DIR already exists and is not a submodule."
+    echo -n "Delete it and replace with submodule? [y/N] "
+    read -r reply
+    if [[ ! "$reply" =~ ^[Yy]$ ]]; then
+        echo "Aborted."
+        exit 0
+    fi
+
+    rm -fr "$DEVCONTAINER_DIR" \
+        && git rm -r --cached "$DEVCONTAINER_DIR" 2>/dev/null || true
+    git add "$DEVCONTAINER_DIR" 2>/dev/null || true
+    # .git/modules/ 内のキャッシュも削除
+    rm -fr "$(git rev-parse --git-dir)/modules/$DEVCONTAINER_DIR" 2>/dev/null || true
+fi
+
+# submodule 取得
+echo "Adding submodule: $DEVCONTAINER_REPO (branch: $DEVCONTAINER_BRANCH)"
+git submodule add --force -b "$DEVCONTAINER_BRANCH" "$DEVCONTAINER_REPO" "$DEVCONTAINER_DIR" \
+    || { echo "Error: git submodule add failed" >&2; exit 1; }
+
+# .gitmodules と .devcontainer のみコミット (他にステージ済みの変更はコミットせずステージに残す)
+git add "$DEVCONTAINER_DIR" \
+    && git commit -m "Add .devcontainer as submodule" -- .gitmodules "$DEVCONTAINER_DIR" \
+    || { echo "Error: git commit failed" >&2; exit 1; }
+
+echo ""
+echo "Done. .devcontainer submodule has been added."
+echo ""
+
+# リモートリポジトリへの push を確認
+if git remote | grep -q .; then
+    echo -n "Push to remote repository? [y/N] "
+    read -r reply
+    if [[ "$reply" =~ ^[Yy]$ ]]; then
+        git push || { echo "Error: git push failed" >&2; exit 1; }
+    fi
+fi

@@ -1,0 +1,22 @@
+#!/usr/bin/env zsh
+
+# rmzone: カレントディレクトリ以下の ':Zone.Identifier' ファイルを削除するスクリプト
+
+# fdfind がないと検索できず「0 件」と誤って表示してしまうため、先に確認する
+# (fdfind の終了コードでは判断しない: 読めないディレクトリがあるだけでもエラーになり、見つかったファイルまで消せなくなるため)
+if ! command -v fdfind >/dev/null; then
+    echo "Error: fdfind not found (install the fd-find package)" >&2
+    exit 1
+fi
+
+# fd で並列検索し，null区切りでファイル一覧を取得
+files=(${(0)"$(fdfind -u -0 -t f -g '*:Zone.Identifier')"})
+count=${#files}
+if (( count > 0 )); then
+    # -- 以降はファイル名として扱う ('-' で始まるファイル名をオプションと誤認しない)
+    if ! printf '%s\0' "${files[@]}" | xargs -0 rm --; then
+        echo "Error: failed to remove some ':Zone.Identifier' files (see messages above)" >&2
+        exit 1
+    fi
+fi
+echo "Removed ':Zone.Identifier': $count (files)"

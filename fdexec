@@ -1,0 +1,25 @@
+#!/usr/bin/env zsh
+
+# fdexec: fzfでDockerコンテナを選択して接続するスクリプト
+
+# docker ps 自体の失敗 (デーモン停止・権限不足など) は、コンテナ0件と区別して終了する
+# (docker のエラーメッセージは stderr にそのまま表示される)
+if ! ps_output=$(docker ps); then
+    echo "Error: docker ps failed (is the Docker daemon running? do you have permission to use docker?)" >&2
+    exit 1
+fi
+
+# Check if there are no running containers (only header line)
+if [ $(print -r -- "$ps_output" | wc -l) -le 1 ]; then
+    echo "No running containers found" >&2
+    exit 1
+fi
+
+id=$(print -r -- "$ps_output" | fzf --header-lines=1 --layout=reverse | awk '{print $1}')
+
+if [ -n "$id" ]; then
+    echo "Entering container $id..."
+    # bash があれば bash、なければ sh で接続 (Alpine / BusyBox 系イメージ対応)
+    docker exec -it "$id" sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'
+    echo "Exited from container $id"
+fi

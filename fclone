@@ -1,0 +1,153 @@
+#!/usr/bin/env zsh
+
+# fclone: GitLabリポジトリ・ブランチをインタラクティブに選択してクローンするスクリプト
+
+# GitLab設定を ~/.ssh/gitlab_access_token から読み込む
+GITLAB_CONFIG="$HOME/.ssh/gitlab_access_token"
+
+if [[ ! -f "$GITLAB_CONFIG" ]]; then
+    echo "Error: GitLab configuration file not found" >&2
+    echo "" >&2
+    echo "Please create: $GITLAB_CONFIG" >&2
+    echo "with the following content:" >&2
+    echo "" >&2
+    echo "  GITLAB_URL=\"https://gitlab.example.com\"" >&2
+    echo "  GITLAB_TOKEN=\"your-personal-access-token\"" >&2
+    echo "" >&2
+    echo "How to get GitLab Personal Access Token:" >&2
+    echo "  1. Login to your GitLab instance" >&2
+    echo "  2. Go to: User Settings > Access Tokens" >&2
+    echo "  3. Create a new token with 'read_api' and 'read_repository' scopes" >&2
+    echo "  4. Copy the token and save it in the config file" >&2
+    echo "" >&2
+    echo "Then set permissions:" >&2
+    echo "  chmod 600 $GITLAB_CONFIG" >&2
+    exit 1
+fi
+
+source "$GITLAB_CONFIG"
+
+# 設定値チェック
+if [[ -z "$GITLAB_URL" ]] || [[ -z "$GITLAB_TOKEN" ]]; then
+    echo "Error: GITLAB_URL and GITLAB_TOKEN must be defined in $GITLAB_CONFIG" >&2
+    exit 1
+fi
+
+# GitLab API の全ページを取得し、1つの JSON 配列として出力する
+# (APIは1ページ最大100件のため、100件未満のページが来るまで page を進める)
+# 失敗時 (通信エラー・401等のHTTPエラー・配列以外の応答) は何も出力せず 1 を返す
+# トークンはコマンドライン引数ではなくプロセス置換 (パイプ) で curl に渡す
+# (引数だと実行中に他ユーザーからも ps / /proc/<pid>/cmdline で見えるため)
+_gitlab_get_all() {
+    local url="$1" page=1 res all="[]"
+    local sep='?'; [[ "$url" == *\?* ]] && sep='&'
+    while :; do
+        res=$(curl -sf --max-time 30 --header @<(print -r -- "PRIVATE-TOKEN: $GITLAB_TOKEN") \
+            "${url}${sep}per_page=100&page=$page") || return 1
+        jq -e 'type == "array"' <<< "$res" >/dev/null 2>&1 || return 1
+        all=$(jq -c --argjson a "$all" '$a + .' <<< "$res") || return 1
+        (( $(jq length <<< "$res") < 100 )) && break
+        (( page++ ))
+    done
+    print -r -- "$all"
+}
+
+# プロジェクト一覧を取得してfzfで選択
+echo "Fetching projects from GitLab..." >&2
+project_info=""
+project_id=""
+project_path=""
+ssh_url=""
+default_branch=""
+projects_json=""
+
+projects_json=$(_gitlab_get_all "$GITLAB_URL/api/v4/projects?membership=true&order_by=last_activity_at")
+
+if [[ -z "$projects_json" ]] || [[ "$projects_json" == "[]" ]]; then
+    echo "Error: No projects found or API request failed" >&2
+    exit 1
+fi
+
+# プレビューの {n} は fzf がクォートするので、'...' で囲まない (囲むとクォートが打ち消され、値がコマンドとして実行される)
+project_info=$(print -r -- "$projects_json" | \
+    jq -r '.[] | [.id, .path_with_namespace, .ssh_url_to_repo, (.default_branch // "")] | map(tostring | gsub("[\r\n\t]"; " ")) | join("\t")' | \
+    fzf --delimiter '\t' --with-nth 2 \
+        --preview 'printf "ID: %s\nPath: %s\nSSH URL: %s\nDefault Branch: %s\n" {1} {2} {3} {4}' \
+        --preview-window=right:60%:wrap \
+        --layout=reverse \
+        --prompt='Select repository: ' \
+        --header='Press ESC to cancel')
+
+# プロジェクトを選ばなかった場合は中止
+if [[ -z "$project_info" ]]; then
+    echo "Clone cancelled" >&2
+    exit 0
+fi
+
+project_id=$(print -r -- "$project_info" | cut -d$'\t' -f1)
+project_path=$(print -r -- "$project_info" | cut -d$'\t' -f2)
+ssh_url=$(print -r -- "$project_info" | cut -d$'\t' -f3)
+default_branch=$(print -r -- "$project_info" | cut -d$'\t' -f4)
+
+# ブランチ一覧を取得 (コミット情報付き)
+echo "Fetching branches..." >&2
+branches=""
+selected_branch=""
+branch_info=""
+
+branches=$(_gitlab_get_all "$GITLAB_URL/api/v4/projects/$project_id/repository/branches" | \
+    jq -r '.[] | [.name, .commit.short_id, (.commit.title // ""), (.commit.author_name // ""), (.commit.committed_date // "")] | map(tostring | gsub("[\r\n\t]"; " ")) | join("\t")')
+
+if [[ -z "$branches" ]]; then
+    echo "ブランチが見つかりませんでした。" >&2
+    echo -n "デフォルトブランチ ($default_branch) でクローンしますか? [y/N]: " >&2
+    read -r answer
+    if [[ "$answer" =~ ^[Yy]$ ]]; then
+        selected_branch="$default_branch"
+    else
+        echo "Clone cancelled" >&2
+        exit 0
+    fi
+else
+    # ブランチを必ず選択させる (プレビューでコミット情報を表示)
+    # コミットタイトルなどは他の人が書いた文字列なので、{n} を '...' で囲まない (上記と同じ理由)
+    branch_info=$(print -r -- "$branches" | fzf \
+        --delimiter '\t' --with-nth 1 \
+        --preview 'printf "Branch: %s\n\nCommit ID: %s\nMessage: %s\nAuthor: %s\nDate: %s\n" {1} {2} {3} {4} {5}' \
+        --preview-window=right:60%:wrap \
+        --layout=reverse \
+        --prompt="Select branch: " \
+        --header="Press ESC to cancel")
+
+    # ブランチを選ばなかった場合は中止
+    if [[ -z "$branch_info" ]]; then
+        echo "Clone cancelled" >&2
+        exit 0
+    fi
+
+    selected_branch=$(print -r -- "$branch_info" | cut -d$'\t' -f1)
+fi
+
+# submoduleの有無を確認 (.gitmodulesファイルの存在チェック)
+echo "Checking for submodules..." >&2
+has_submodule=""
+
+# ブランチ名をURLエンコード (#, &, +, % などがクエリ文字列で別の意味に解釈されるのを防ぐ)
+encoded_ref=$(jq -rn --arg s "$selected_branch" '$s|@uri')
+
+has_submodule=$(curl -s --max-time 5 --header @<(print -r -- "PRIVATE-TOKEN: $GITLAB_TOKEN") \
+    "$GITLAB_URL/api/v4/projects/$project_id/repository/files/.gitmodules?ref=$encoded_ref" 2>/dev/null | \
+    jq -r '.file_path' 2>/dev/null)
+
+# クローンコマンドを配列で構築 (eval を使わず、ブランチ名などをそのまま1引数として渡す)
+clone_args=(clone)
+[[ "$selected_branch" != "$default_branch" ]] && clone_args+=(-b "$selected_branch")
+[[ "$has_submodule" == ".gitmodules" ]] && clone_args+=(--recursive)
+clone_args+=(-- "$ssh_url")
+
+# 実行内容を表示 (必要な箇所のみクォートして、コピーして実行できる形にする)
+echo "Executing: git ${(j: :)${(@q-)clone_args}}"
+[[ "$has_submodule" == ".gitmodules" ]] && echo "  (submodule detected)"
+
+# クローン実行
+git "${clone_args[@]}"

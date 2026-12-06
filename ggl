@@ -1,0 +1,78 @@
+#!/usr/bin/env zsh
+
+# ggl: ターミナルからGoogle検索するスクリプト
+
+_urlencode() {
+  emulate -L zsh
+  zmodload zsh/langinfo 2>/dev/null
+
+  local str="$*"
+  local url_str="" i byte ord
+
+  # Convert to UTF-8 if needed (must detect encoding before setting LC_ALL=C)
+  local encoding="${langinfo[CODESET]:-UTF-8}"
+  local safe_encodings=(UTF-8 utf8 US-ASCII)
+  if [[ -z ${safe_encodings[(r)$encoding]} ]]; then
+    str=$(echo -E "$str" | iconv -f $encoding -t UTF-8) || return 1
+  fi
+
+  local -x LC_ALL=C
+
+  # Characters that do not need encoding in a query string
+  local safe='[A-Za-z0-9_.!~*()'\''-]'
+  for (( i = 1; i <= ${#str}; ++i )); do
+    byte="$str[i]"
+    if [[ "$byte" =~ "$safe" ]]; then
+      url_str+="$byte"
+    elif [[ "$byte" == " " ]]; then
+      url_str+="+"
+    else
+      ord=$(( [##16] #byte ))
+      url_str+="%$ord"
+    fi
+  done
+  echo -E "$url_str"
+}
+
+_open() {
+  # If $BROWSER is set (e.g., in dev containers), use it directly
+  if [[ -n "$BROWSER" && "$1" = (http|https)://* ]]; then
+    "$BROWSER" "$@"
+    return
+  fi
+
+  local open_cmd
+
+  case "$OSTYPE" in
+    darwin*)  open_cmd='open' ;;
+    linux*)
+      if [[ "$(uname -r)" != *icrosoft* ]]; then
+        open_cmd='nohup xdg-open'
+      else
+        # WSL: escape special characters for cmd.exe
+        open_cmd='cmd.exe /c start ""'
+        [[ "$1" = (http|https)://* ]] && {
+          1="$(echo "$1" | sed -E 's/([&|()<>^])/^\1/g')" || return 1
+        }
+      fi
+      ;;
+    *)
+      echo "$1"
+      return 0
+      ;;
+  esac
+
+  if [[ "$OSTYPE" == darwin* ]]; then
+    $=open_cmd "$@" &>/dev/null
+  else
+    $=open_cmd "$@" &>/dev/null &
+  fi
+}
+
+if [[ $# -gt 0 ]]; then
+  url="https://www.google.com/search?q=$(_urlencode ${(s: :)@})"
+else
+  url="https://www.google.com"
+fi
+
+_open "$url"

@@ -1,0 +1,58 @@
+#!/usr/bin/env zsh
+
+# fssh: SSH configからホストを選択して接続するスクリプト
+
+# .ssh/config ファイルが存在するかチェック
+if [ ! -f "$HOME/.ssh/config" ]; then
+    echo "Error: $HOME/.ssh/config not found" >&2
+    exit 1
+fi
+
+# SSH config から Host情報を抽出してfzfで選択
+# - ブロックの終わりは「次の Host / Match 行」(空行で区切られていなくても読む)
+# - "Key Value" と "Key=Value" の両方の書き方、行頭の空白、キーワードの大文字・小文字の違いに対応
+# - "Host a b" のように名前が複数あれば、それぞれを 1 行にする
+# - "*" "?" "!" を含むパターン (Host * など) は接続先ではないので出さない
+# - 同じキーが複数あれば ssh と同じく最初の値を使う
+host_info=$(awk '
+    function flush(   i) {
+        for (i = 1; i <= n; i++) print hosts[i] "\t" hostname "\t" port "\t" user
+        n = 0; hostname = ""; port = ""; user = ""
+    }
+    {
+        sub(/^[ \t]+/, "")
+        split($0, f, /[ \t]*=[ \t]*|[ \t]+/)
+        key = tolower(f[1])
+    }
+    key == "host" {
+        flush()
+        for (i = 2; i in f; i++) if (f[i] != "" && f[i] !~ /[*?!]/) hosts[++n] = f[i]
+        next
+    }
+    key == "match" { flush(); next }
+    n > 0 && key == "hostname" && hostname == "" { hostname = f[2]; next }
+    n > 0 && key == "port"     && port == ""     { port = f[2]; next }
+    n > 0 && key == "user"     && user == ""     { user = f[2]; next }
+    END { flush() }
+' "$HOME/.ssh/config" | sort -u | fzf \
+    --delimiter '\t' \
+    --with-nth 1 \
+    --preview 'printf "Host: %s\n" {1}; [ -n {2} ] && printf "HostName: %s\n" {2}; [ -n {3} ] && printf "Port: %s\n" {3}; [ -n {4} ] && printf "User: %s\n" {4}; true' \
+    --preview-window=right:40%:wrap \
+    --layout=reverse)
+
+if [[ -n "$host_info" ]]; then
+    host=$(print -r -- "$host_info" | cut -d$'\t' -f1)
+    hostname=$(print -r -- "$host_info" | cut -d$'\t' -f2)
+    port=$(print -r -- "$host_info" | cut -d$'\t' -f3)
+    user=$(print -r -- "$host_info" | cut -d$'\t' -f4)
+
+    # 接続情報を表示
+    echo "Connecting to $host ..."
+    [ -n "$hostname" ] && echo "  HostName: $hostname"
+    [ -n "$port" ] && echo "  Port: $port"
+    [ -n "$user" ] && echo "  User: $user"
+    echo ""
+
+    ssh "$host"
+fi
