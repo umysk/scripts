@@ -9,7 +9,7 @@ INSTALL_DIR="$HOME/.local/scripts"
 # Repo root is the parent of the .install/ directory this script lives in
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-ZSH_SETUP_REPO="ssh://git@gitlab.example.org:2222/mygroup/zsh_setup.git"
+ZSH_SETUP_REPO="ssh://git@gitlab.example.com:2222/mygroup/zsh_setup.git"
 # fbat / fcode / rbat / rcode use fzf's transform action and $FZF_PROMPT (fzf 0.46+)
 FZF_MIN_VERSION="0.46"
 

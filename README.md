@@ -38,7 +38,7 @@ fzf・fd・ripgrep などを活用したインタラクティブなシェルス�
 | `docker`  | docker       | fdexec | ― |
 | `code`    | VS Code      | fcode, rcode | ― |
 
-「zsh_setup」列が ✔ のコマンドは [zsh_setup](https://gitlab.example.org/mygroup/zsh_setup) でインストールされます。
+「zsh_setup」列が ✔ のコマンドは [zsh_setup](https://gitlab.example.com/mygroup/zsh_setup) でインストールされます。
 
 `fcode` / `rcode` も、プレビューの表示に `batcat` を使います。
 `less` がないと、`fbat` / `rbat` でページ送りや該当行へのジャンプができず、ファイル全体がそのまま表示されます。
@@ -50,7 +50,7 @@ apt の fzf (Ubuntu 24.04 では 0.44) では動作しないため、zsh_setup (
 
 ## セットアップ
 
-> **推奨:** 初めてセットアップする場合は、[zsh_setup](https://gitlab.example.org/mygroup/zsh_setup) の `install.sh` を使用してください。zsh・fzf などの依存関係も含めて一括でセットアップできます。
+> **推奨:** 初めてセットアップする場合は、[zsh_setup](https://gitlab.example.com/mygroup/zsh_setup) の `install.sh` を使用してください。zsh・fzf などの依存関係も含めて一括でセットアップできます。
 >
 > `.install/setup.sh` はスクリプト本体のインストールのみを行うため、依存関係が未インストールの環境では各スクリプトが正常に動作しません。
 
@@ -59,9 +59,9 @@ apt の fzf (Ubuntu 24.04 では 0.44) では動作しないため、zsh_setup (
 ```bash
 # HTTPS (ユーザー名とパスワードを聞かれます)
 # GitLab で2段階認証を有効にしている場合は、パスワードの代わりに個人アクセストークン (read_repository) を入力します
-git clone https://gitlab.example.org/mygroup/scripts.git ~/.local/scripts
+git clone https://gitlab.example.com/mygroup/scripts.git ~/.local/scripts
 # SSH (SSH キーを GitLab に登録済みの場合)
-git clone ssh://git@gitlab.example.org:2222/mygroup/scripts.git ~/.local/scripts
+git clone ssh://git@gitlab.example.com:2222/mygroup/scripts.git ~/.local/scripts
 
 ~/.local/scripts/.install/setup.sh install
 ```
@@ -81,8 +81,8 @@ source ~/.zshrc    # zsh の場合
 自動的にファイルを `~/.local/scripts` へ移動して元のディレクトリを削除します。
 
 ```bash
-git clone https://gitlab.example.org/mygroup/scripts.git ~/tmp-scripts      # HTTPS
-# git clone ssh://git@gitlab.example.org:2222/mygroup/scripts.git ~/tmp-scripts   # SSH
+git clone https://gitlab.example.com/mygroup/scripts.git ~/tmp-scripts      # HTTPS
+# git clone ssh://git@gitlab.example.com:2222/mygroup/scripts.git ~/tmp-scripts   # SSH
 ~/tmp-scripts/.install/setup.sh install
 # → ~/.local/scripts へ移動して ~/tmp-scripts は削除される
 ```
@@ -117,7 +117,7 @@ ssh-keygen -t ed25519
 # 2. 公開鍵を表示し、GitLab の User Settings > SSH Keys に登録
 cat ~/.ssh/id_ed25519.pub
 # 3. 接続を確認 (コミット ID とブランチ名が表示されれば OK。初回はホスト鍵の確認に yes と答える)
-git ls-remote ssh://git@gitlab.example.org:2222/mygroup/scripts.git
+git ls-remote ssh://git@gitlab.example.com:2222/mygroup/scripts.git
 ```
 
 ### GitLab Personal Access Token の取得

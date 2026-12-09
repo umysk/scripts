@@ -2,7 +2,7 @@
 
 # devcon_add: プロジェクトに devcontainer サブモジュールを追加するスクリプト
 
-DEVCONTAINER_REPO="ssh://git@gitlab.example.org:2222/mygroup/devcontainer.git"
+DEVCONTAINER_REPO="ssh://git@gitlab.example.com:2222/mygroup/devcontainer.git"
 DEVCONTAINER_DIR=".devcontainer"
 
 # パスが $DEVCONTAINER_DIR と完全一致するサブモジュールの名前を出力する (なければ return 1)
