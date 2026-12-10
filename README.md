@@ -2,7 +2,7 @@
 
 fzf・fd・ripgrep などを活用したインタラクティブなシェルスクリプト群です。
 
-**動作対象:** Ubuntu 22.04 以降 (`rbat` / `rcode` が ripgrep 13 以降の機能を使うため。Ubuntu 20.04 の apt の ripgrep は 11)
+**動作対象:** Ubuntu 22.04 以降 (`rbat` / `rcode` が ripgrep 13 以降の機能を使うため。Ubuntu 20.04 の apt の ripgrep は 11)・Amazon Linux 2023 (zsh_setup でセットアップした場合)
 
 ## 利用可能なスクリプト
 
@@ -39,6 +39,8 @@ fzf・fd・ripgrep などを活用したインタラクティブなシェルス�
 | `code`    | VS Code      | fcode, rcode | ― |
 
 「zsh_setup」列が ✔ のコマンドは [zsh_setup](https://gitlab.example.com/mygroup/zsh_setup) でインストールされます。
+パッケージ名は Ubuntu (apt) のものです。Amazon Linux 2023 では、`ssh` は openssh-clients パッケージに入っています。
+また、bat・fd は dnf のリポジトリにないため、zsh_setup が GitHub から `~/.local/bin` に入れ、`batcat`・`fdfind` の名前でも使えるようにします。
 
 `fcode` / `rcode` も、プレビューの表示に `batcat` を使います。
 `less` がないと、`fbat` / `rbat` でページ送りや該当行へのジャンプができず、ファイル全体がそのまま表示されます。
